@@ -31,3 +31,7 @@ sources:
     type: csv
     files:
       order_details: data/order_details.csv
+  employees:
+    type: csv
+    files:
+      employees: data/employees.csv
