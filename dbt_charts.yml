@@ -11,3 +11,7 @@ sources:
     type: csv
     files:
       suppliers: data/suppliers.csv
+  shippers:
+    type: csv
+    files:
+      shippers: data/shippers.csv
