@@ -182,6 +182,26 @@ queries:
       ORDER BY size_quartile, n.shipper
     formats:
       median_freight: currency_full
+  orders_calendar:
+    source: orders
+    sql: |
+      WITH monthly AS (
+        SELECT DATE_TRUNC('month', orderDate) AS month,
+               COUNT(orderID) AS orders,
+               MIN(CAST(orderDate AS DATE)) AS first_date,
+               MAX(CAST(orderDate AS DATE)) AS last_date
+        FROM orders
+        WHERE orderDate IS NOT NULL
+        GROUP BY 1
+      )
+      SELECT CAST(EXTRACT(year FROM month) AS INTEGER) AS year,
+             CAST(EXTRACT(month FROM month) AS INTEGER) AS month_number,
+             orders,
+             CASE WHEN month = MIN(month) OVER () AND EXTRACT(day FROM first_date) > 1
+                    OR month = MAX(month) OVER () AND last_date < LAST_DAY(month)
+                  THEN 1 ELSE 0 END AS partial_month
+      FROM monthly
+      ORDER BY year, month_number
 charts:
   chart_1:
     type: donut
@@ -261,9 +281,53 @@ charts:
     y: median_freight
     y_label: Median freight per order
   chart_8:
-    type: callout
-    title: Chart 8
-    message: Placeholder — add a chart here.
+    type: custom
+    title: Orders by Month · Calendar
+    subtitle: Darker cells mean more orders; outlined cells are partial months
+    query: orders_calendar
+    style:
+      aspect_ratio: 1.8
+    svg: |
+      {#---
+      description: Year-by-month calendar heatmap of order counts, with partial months outlined.
+      ---#}
+      {% if rows %}
+        {% set first_year = rows | map(attribute='year') | min %}
+        {% set top = rows | map(attribute='orders') | max %}
+        {% set shade = d3.scale_sqrt([0, top], [0, 1]) %}
+        {% set base = color_for('Orders', 'series') %}
+        {% set pale = variant(base, 'pale') %}
+        {% set cell = (width - 44) / 12 %}
+        {% set months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+        {% for month_name in months %}
+          <text x="{{ 40 + (loop.index0 + 0.5) * cell }}" y="17" text-anchor="middle"
+                fill="{{ style.font.color }}" font-family="{{ style.font.family }}"
+                font-size="10">{{ month_name }}</text>
+        {% endfor %}
+        {% for r in rows %}
+          {% set x = 40 + (r.month_number - 1) * cell %}
+          {% set y = 30 + (r.year - first_year) * 56 %}
+          {% set intensity = shade(r.orders) %}
+          {% set fill = d3.interpolate_rgb(pale, base)(intensity) %}
+          {% if r.month_number == 1 or loop.first %}
+            <text x="0" y="{{ y + 27 }}" fill="{{ style.font.color }}"
+                  font-family="{{ style.font.family }}" font-size="11">{{ r.year }}</text>
+          {% endif %}
+          <g>
+            <title>{{ months[r.month_number - 1] }} {{ r.year }}: {{ r.orders | format(column='orders') }} orders{% if r.partial_month %} (partial month){% endif %}</title>
+            <rect x="{{ x + 1 }}" y="{{ y }}" width="{{ cell - 3 }}" height="42"
+                  rx="3" fill="{{ fill }}"
+                  {% if r.partial_month %}stroke="{{ style.font.color }}" stroke-width="2" stroke-dasharray="3 2"{% endif %}/>
+            <text x="{{ x + (cell - 1) / 2 }}" y="{{ y + 26 }}" text-anchor="middle"
+                  fill="{{ '#ffffff' if intensity > 0.6 else style.font.color }}"
+                  font-family="{{ style.font.family }}" font-size="11">{{ r.orders }}</text>
+          </g>
+        {% endfor %}
+        <text x="40" y="{{ 30 + ((rows | map(attribute='year') | max) - first_year + 1) * 56 + 3 }}"
+              fill="{{ style.font.color }}" font-family="{{ style.font.family }}" font-size="10">
+          Outlined: partial month · Blank: outside data coverage
+        </text>
+      {% endif %}
 rows:
   - cols: [chart_1, chart_2]
   - cols: [chart_3, chart_4]
