@@ -47,3 +47,7 @@ sources:
     type: csv
     files:
       categories: data/categories.csv
+  titanic:
+    type: csv
+    files:
+      titanic: data/titanic.csv
