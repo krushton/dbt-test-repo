@@ -74,7 +74,7 @@ queries:
              sales_1997 / sales_1996 - 1 AS naive_yoy,
              h2_1997 / sales_1996 - 1 AS h2_growth,
              jan_apr_1998 / jan_apr_1997 - 1 AS jan_apr_growth,
-             (SELECT MAX(order_date) FROM {{ queries.lines.cache }}) AS last_order_date
+             (SELECT STRFTIME(MAX(order_date), '%B %-d, %Y') FROM {{ queries.lines.cache }}) AS last_order_date
       FROM t
 
   # ---- 2. customer concentration ----
@@ -99,6 +99,7 @@ queries:
         SELECT s, ROW_NUMBER() OVER (ORDER BY s DESC) AS rnk, COUNT(*) OVER () AS n FROM t
       )
       SELECT MAX(n) AS customers,
+             SUM(CASE WHEN rnk <= 3 THEN s END) / SUM(s) AS top3_share,
              SUM(CASE WHEN rnk <= 10 THEN s END) / SUM(s) AS top10_share,
              SUM(CASE WHEN rnk <= CEIL(n * 0.2) THEN s END) / SUM(s) AS top20pct_share,
              CAST(CEIL(MAX(n) * 0.2) AS INT) AS top20pct_count
@@ -122,6 +123,7 @@ queries:
         SUM(CASE WHEN product = 'Côte de Blaye' THEN net_sales END)
           / SUM(CASE WHEN category = 'Beverages' THEN net_sales END) AS share_of_beverages,
         SUM(CASE WHEN product = 'Côte de Blaye' THEN net_sales END) / SUM(net_sales) AS share_of_total,
+        SUM(CASE WHEN category = 'Beverages' AND product <> 'Côte de Blaye' THEN net_sales END) AS beverages_without_cote,
         MAX(CASE WHEN product = 'Côte de Blaye' THEN unit_price END) AS cote_price,
         MEDIAN(unit_price) AS median_price
       FROM {{ queries.lines.cache }}
@@ -180,25 +182,29 @@ charts:
     query: monthly
     type: line
     title: Monthly Net Sales
+    subtitle: July 1996 – May 1998; the final month holds only six days of orders
     annotations:
       - type: rule
         x: "1998-05-01"
-        text: May 1998 is a partial month
+        text: Partial month
   pareto:
     query: customer_pareto
     type: bar
     title: Top 15 Customers by Net Sales
+    subtitle: Bars show each customer's sales; the line shows the running share of all sales
     x: customer
     y: net_sales
     layers:
       - type: line
         y: cumulative_share
         label: Cumulative share of all sales
-        axis_y: {position: right}
+        axis_y: {position: right, grid: {visible: false}}
+    warnings_ignore: [WARN-DUAL-AXIS-COMPETING-SCALES]
   mix:
     query: category_mix
     type: bar
     title: Net Sales by Category
+    subtitle: Côte de Blaye shown separately from the rest of Beverages
     x: category
     color: product_group
     y: net_sales
@@ -208,7 +214,7 @@ charts:
     title: Average Units per Order Line by Discount Level
     x: discount_level
     y: avg_units_per_line
-    sort: {by: level_order, order: asc}
+    sort: {by: level_order}
   shippers:
     query: shipping
     type: table
@@ -217,27 +223,98 @@ charts:
 rows:
   - title: Executive Summary
     text: |
-      Draft — numbers being checked.
+      Northwind's sales are growing fast: January–April 1998 sales were
+      **{{ queries.growth.one.jan_apr_growth | format('percent_whole') }} higher** than the same
+      months of 1997. But the business leans on a narrow base. The top 10 customers bring in
+      {{ queries.concentration.one.top10_share | format('percent_whole') }} of sales, and one wine,
+      Côte de Blaye, accounts for {{ queries.cote.one.share_of_total | format('percent_whole') }} of
+      all revenue. Discounts are linked to bigger orders, but deeper discounts sell no more than a 5% one.
+      Shipping is mostly on time ({{ queries.shipping_facts.one.late_rate | format('percent') }} of
+      orders late), and Federal Shipping is the fastest, most reliable carrier.
+
+      **Recommendation: cap routine discounts at 5%, build account plans for the top accounts, and
+      move more volume to Federal Shipping.**
+
+      *Data: Northwind order lines from July 1996 to {{ queries.growth.one.last_order_date }}.
+      Net sales = unit price × quantity × (1 − discount).*
+
   - title: Growth Is Real, but the Calendar Misleads
     text: |
-      placeholder
+      A simple year-over-year comparison says 1997 sales were up
+      {{ queries.growth.one.naive_yoy | format('percent_whole') }} on 1996. That's misleading:
+      the 1996 data starts in July, so it covers only six months. Comparing like for like gives a
+      truer picture. The second half of 1997 grew
+      {{ queries.growth.one.h2_growth | format('percent_whole') }} over the second half of 1996, and
+      January–April 1998 grew {{ queries.growth.one.jan_apr_growth | format('percent_whole') }}
+      over January–April 1997.
+
+      The same trap sits at the other end. May 1998 shows just
+      {{ queries.growth.one.may_1998 | format('currency_compact') }} against
+      {{ queries.growth.one.apr_1998 | format('currency_compact') }} in April. That isn't a collapse;
+      the data simply stops on {{ queries.growth.one.last_order_date }}.
   - monthly_trend
+
   - title: A Few Customers Carry the Business
     text: |
-      placeholder
+      Of {{ queries.concentration.one.customers }} customers that placed orders, the top three
+      (QUICK-Stop, Ernst Handel and Save-a-lot Markets) account for
+      {{ queries.concentration.one.top3_share | format('percent_whole') }} of all sales. The top 10
+      account for {{ queries.concentration.one.top10_share | format('percent_whole') }}, and the top
+      {{ queries.concentration.one.top20pct_count }} (20% of customers) for
+      {{ queries.concentration.one.top20pct_share | format('percent_whole') }}. Losing any one of the
+      top three would erase several months of growth.
   - pareto
+
   - title: One Wine Skews the Category Mix
     text: |
-      placeholder
+      Beverages looks like the leading category, but more than half of it is a single product.
+      Côte de Blaye earned {{ queries.cote.one.cote_sales | format('currency_compact') }}, which is
+      {{ queries.cote.one.share_of_beverages | format('percent_whole') }} of Beverages and
+      {{ queries.cote.one.share_of_total | format('percent_whole') }} of all sales. It sells at
+      {{ queries.cote.one.cote_price | format('currency_full') }} a unit, against a median line price of
+      {{ queries.cote.one.median_price | format('currency_full') }}. Without it, the rest of Beverages
+      ({{ queries.cote.one.beverages_without_cote | format('currency_compact') }}) would rank behind
+      Dairy, Confections, Meat/Poultry and Seafood. Any category-level decision should treat this
+      wine as its own line.
   - mix
+
   - title: Discounts Lift Volume, but Deeper Cuts Add Little
     text: |
-      placeholder
+      {{ queries.discount_facts.one.share_lines_discounted | format('percent_whole') }} of order lines
+      carry a discount. Discounted lines average
+      {{ queries.discount_facts.one.qty_discounted | format('number') }} units, against
+      {{ queries.discount_facts.one.qty_full_price | format('number') }} at full price
+      ({{ queries.discount_facts.one.qty_lift | format('percent_whole') }} more). But the size of the
+      discount barely matters: a 5% discount is linked to about the same volume as 25%. In total,
+      discounts gave away {{ queries.discount_facts.one.discount_given | format('currency_compact') }}
+      ({{ queries.discount_facts.one.discount_rate | format('percent') }} of gross sales).
+
+      This is a correlation, not proof that discounts cause bigger orders: sales reps may offer
+      discounts on orders that were already large.
   - discounts
-  - title: Shipping Delays
+
+  - title: Shipping Is Mostly on Time, and the Carriers Differ
     text: |
-      placeholder
+      {{ queries.shipping_facts.one.late_orders }} of {{ queries.shipping_facts.one.orders }} orders
+      ({{ queries.shipping_facts.one.late_rate | format('percent') }}) shipped after their required
+      date, and orders take {{ queries.shipping_facts.one.avg_days_to_ship | format('number') }} days to
+      ship on average. United Package carries the most orders but is the slowest, with the highest
+      late rate and the highest average freight. Federal Shipping is the fastest and the least often
+      late. Speedy Express has the lowest freight per order, though that may reflect smaller orders
+      rather than cheaper rates. {{ queries.shipping_facts.one.not_yet_shipped }} recent orders had
+      not shipped when the data ends.
   - shippers
+
   - title: Recommendations
     text: |
-      placeholder
+      1. **Report growth on matching periods.** Compare months or quarters that line up, and leave
+         out the partial final month, so the data's start and end dates don't distort the trend.
+      2. **Protect the top accounts.** Sales leadership should set up account plans for the top 10
+         customers, who bring in {{ queries.concentration.one.top10_share | format('percent_whole') }}
+         of revenue.
+      3. **Cap routine discounts at 5%.** Deeper discounts are linked to no extra volume. Test the cap
+         for one quarter and track units per order.
+      4. **Track Côte de Blaye on its own.** Report it separately from Beverages, and monitor its
+         supply and pricing closely.
+      5. **Move volume from United Package to Federal Shipping**, and check freight cost per kilogram
+         before deciding on Speedy Express.
