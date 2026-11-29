@@ -3,3 +3,7 @@ sources:
     type: bigquery
     project: "{{ env_var('DCT_DBT_TEST_516200_PROJECT', 'my-gcp-project') }}"
     dataset: "{{ env_var('DCT_DBT_TEST_516200_DATASET', 'analytics') }}"
+  territories:
+    type: csv
+    files:
+      territories: data/territories.csv
