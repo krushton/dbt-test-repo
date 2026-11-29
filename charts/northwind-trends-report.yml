@@ -178,6 +178,12 @@ queries:
       FROM {{ queries.o.cache }}
 
 charts:
+  recommendation:
+    type: callout
+    title: Recommendation
+    message: >-
+      Cap routine discounts at 5%, build account plans for the top customers,
+      and move more shipping volume to Federal Shipping.
   monthly_trend:
     query: monthly
     type: line
@@ -232,11 +238,9 @@ rows:
       Shipping is mostly on time ({{ queries.shipping_facts.one.late_rate | format('percent') }} of
       orders late), and Federal Shipping is the fastest, most reliable carrier.
 
-      **Recommendation: cap routine discounts at 5%, build account plans for the top accounts, and
-      move more volume to Federal Shipping.**
-
       *Data: Northwind order lines from July 1996 to {{ queries.growth.one.last_order_date }}.
       Net sales = unit price × quantity × (1 − discount).*
+  - recommendation
 
   - title: Growth Is Real, but the Calendar Misleads
     text: |
@@ -316,5 +320,5 @@ rows:
          for one quarter and track units per order.
       4. **Track Côte de Blaye on its own.** Report it separately from Beverages, and monitor its
          supply and pricing closely.
-      5. **Move volume from United Package to Federal Shipping**, and check freight cost per kilogram
-         before deciding on Speedy Express.
+      5. **Move volume from United Package to Federal Shipping**, and compare freight against order
+         value before choosing Speedy Express on cost.
