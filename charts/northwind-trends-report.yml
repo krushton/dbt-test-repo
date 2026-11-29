@@ -93,14 +93,16 @@ queries:
     source: orders
     sql: |
       WITH t AS (
-        SELECT customer, SUM(net_sales) AS s,
-               ROW_NUMBER() OVER (ORDER BY SUM(net_sales) DESC) AS rnk
+        SELECT customer, SUM(net_sales) AS s
         FROM {{ queries.lines.cache }} GROUP BY 1
+      ), r AS (
+        SELECT s, ROW_NUMBER() OVER (ORDER BY s DESC) AS rnk, COUNT(*) OVER () AS n FROM t
       )
-      SELECT COUNT(*) AS customers,
+      SELECT MAX(n) AS customers,
              SUM(CASE WHEN rnk <= 10 THEN s END) / SUM(s) AS top10_share,
-             SUM(CASE WHEN rnk <= CEIL(COUNT(*) OVER () * 0.2) THEN s END) AS dummy
-      FROM t
+             SUM(CASE WHEN rnk <= CEIL(n * 0.2) THEN s END) / SUM(s) AS top20pct_share,
+             CAST(CEIL(MAX(n) * 0.2) AS INT) AS top20pct_count
+      FROM r
 
   # ---- 3. one product skews the category mix ----
   category_mix:
@@ -179,10 +181,9 @@ charts:
     type: line
     title: Monthly Net Sales
     annotations:
-      - type: band
-        from: "1998-05-01"
-        to: "1998-05-31"
-        text: Partial month
+      - type: rule
+        x: "1998-05-01"
+        text: May 1998 is a partial month
   pareto:
     query: customer_pareto
     type: bar
@@ -193,7 +194,7 @@ charts:
       - type: line
         y: cumulative_share
         label: Cumulative share of all sales
-        axis_y: right
+        axis_y: {position: right}
   mix:
     query: category_mix
     type: bar
