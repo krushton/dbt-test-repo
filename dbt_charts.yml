@@ -15,3 +15,7 @@ sources:
     type: csv
     files:
       shippers: data/shippers.csv
+  regions:
+    type: csv
+    files:
+      regions: data/regions.csv
