@@ -283,7 +283,7 @@ charts:
   chart_8:
     type: custom
     title: Orders by Month · Calendar
-    subtitle: Darker cells mean more orders; outlined cells are partial months
+    subtitle: Color spans complete-month lows to highs; outlined gray cells are partial months
     query: orders_calendar
     style:
       aspect_ratio: 1.8
@@ -293,10 +293,13 @@ charts:
       ---#}
       {% if rows %}
         {% set first_year = rows | map(attribute='year') | min %}
-        {% set top = rows | map(attribute='orders') | max %}
-        {% set shade = d3.scale_sqrt([0, top], [0, 1]) %}
+        {% set complete = rows | rejectattr('partial_month') | list %}
+        {% set low = complete | map(attribute='orders') | min %}
+        {% set top = complete | map(attribute='orders') | max %}
+        {% set shade = d3.scale_linear([low, top], [0, 1]) %}
         {% set base = color_for('Orders', 'series') %}
         {% set pale = variant(base, 'pale') %}
+        {% set deep = variant(base, 'deep') %}
         {% set cell = (width - 44) / 12 %}
         {% set months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
         {% for month_name in months %}
@@ -307,8 +310,8 @@ charts:
         {% for r in rows %}
           {% set x = 40 + (r.month_number - 1) * cell %}
           {% set y = 30 + (r.year - first_year) * 56 %}
-          {% set intensity = shade(r.orders) %}
-          {% set fill = d3.interpolate_rgb(pale, base)(intensity) %}
+          {% set intensity = shade(r.orders) if not r.partial_month else 0 %}
+          {% set fill = d3.interpolate_rgb(pale, deep)(intensity) if not r.partial_month else style.charts.axis.grid.color %}
           {% if r.month_number == 1 or loop.first %}
             <text x="0" y="{{ y + 27 }}" fill="{{ style.font.color }}"
                   font-family="{{ style.font.family }}" font-size="11">{{ r.year }}</text>
@@ -319,13 +322,13 @@ charts:
                   rx="3" fill="{{ fill }}"
                   {% if r.partial_month %}stroke="{{ style.font.color }}" stroke-width="2" stroke-dasharray="3 2"{% endif %}/>
             <text x="{{ x + (cell - 1) / 2 }}" y="{{ y + 26 }}" text-anchor="middle"
-                  fill="{{ '#ffffff' if intensity > 0.6 else style.font.color }}"
+                  fill="{{ '#ffffff' if intensity > 0.5 and not r.partial_month else style.font.color }}"
                   font-family="{{ style.font.family }}" font-size="11">{{ r.orders }}</text>
           </g>
         {% endfor %}
         <text x="40" y="{{ 30 + ((rows | map(attribute='year') | max) - first_year + 1) * 56 + 3 }}"
               fill="{{ style.font.color }}" font-family="{{ style.font.family }}" font-size="10">
-          Outlined: partial month · Blank: outside data coverage
+          Complete months: {{ low }} (light) → {{ top }} (dark) orders · Outlined gray: partial month
         </text>
       {% endif %}
 rows:
