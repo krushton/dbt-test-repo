@@ -1,0 +1,242 @@
+title: Northwind Trends Report
+
+queries:
+  # ---- base tables (one per CSV source) ----
+  o:
+    source: orders
+    sql: |
+      SELECT orderID AS order_id, customerID AS customer_id,
+             CAST(orderDate AS DATE) AS order_date,
+             TRY_CAST(requiredDate AS DATE) AS required_date,
+             TRY_CAST(shippedDate AS DATE) AS shipped_date,
+             shipVia AS shipper_id, TRY_CAST(freight AS DOUBLE) AS freight
+      FROM orders
+  d:
+    source: order_details
+    sql: |
+      SELECT orderID AS order_id, productID AS product_id, unitPrice AS unit_price,
+             quantity, discount,
+             unitPrice * quantity * (1 - discount) AS net_sales,
+             unitPrice * quantity AS gross_sales
+      FROM order_details
+  p:
+    source: products
+    sql: SELECT productID AS product_id, productName AS product, categoryID AS category_id FROM products
+  cat:
+    source: categories
+    sql: SELECT categoryID AS category_id, categoryName AS category FROM categories
+  cust:
+    source: customers
+    sql: SELECT customerID AS customer_id, companyName AS customer FROM customers
+  sh:
+    source: shippers
+    sql: SELECT shipperID AS shipper_id, companyName AS shipper FROM shippers
+
+  # ---- one row per order line, fully joined ----
+  lines:
+    source: orders
+    sql: |
+      SELECT o.order_id, o.order_date, c.customer, p.product, cat.category,
+             d.unit_price, d.quantity, d.discount, d.net_sales, d.gross_sales
+      FROM {{ queries.o.cache }} o
+      JOIN {{ queries.d.cache }} d ON o.order_id = d.order_id
+      JOIN {{ queries.p.cache }} p ON d.product_id = p.product_id
+      JOIN {{ queries.cat.cache }} cat ON p.category_id = cat.category_id
+      JOIN {{ queries.cust.cache }} c ON o.customer_id = c.customer_id
+
+  # ---- 1. growth and the partial-year trap ----
+  monthly:
+    source: orders
+    sql: |
+      SELECT DATE_TRUNC('month', order_date) AS month, SUM(net_sales) AS net_sales
+      FROM {{ queries.lines.cache }}
+      GROUP BY 1 ORDER BY 1
+    formats: {net_sales: currency_compact}
+  growth:
+    source: orders
+    sql: |
+      WITH m AS (
+        SELECT YEAR(order_date) AS y, MONTH(order_date) AS mo, SUM(net_sales) AS s
+        FROM {{ queries.lines.cache }} GROUP BY 1, 2
+      ), t AS (
+        SELECT
+          SUM(CASE WHEN y = 1996 THEN s END) AS sales_1996,
+          SUM(CASE WHEN y = 1997 THEN s END) AS sales_1997,
+          SUM(CASE WHEN y = 1998 THEN s END) AS sales_1998,
+          SUM(CASE WHEN y = 1997 AND mo >= 7 THEN s END) AS h2_1997,
+          SUM(CASE WHEN y = 1997 AND mo <= 4 THEN s END) AS jan_apr_1997,
+          SUM(CASE WHEN y = 1998 AND mo <= 4 THEN s END) AS jan_apr_1998,
+          SUM(CASE WHEN y = 1998 AND mo = 5 THEN s END) AS may_1998,
+          SUM(CASE WHEN y = 1998 AND mo = 4 THEN s END) AS apr_1998
+        FROM m
+      )
+      SELECT t.*,
+             sales_1997 / sales_1996 - 1 AS naive_yoy,
+             h2_1997 / sales_1996 - 1 AS h2_growth,
+             jan_apr_1998 / jan_apr_1997 - 1 AS jan_apr_growth,
+             (SELECT MAX(order_date) FROM {{ queries.lines.cache }}) AS last_order_date
+      FROM t
+
+  # ---- 2. customer concentration ----
+  customer_pareto:
+    source: orders
+    sql: |
+      WITH t AS (
+        SELECT customer, SUM(net_sales) AS net_sales
+        FROM {{ queries.lines.cache }} GROUP BY 1
+      )
+      SELECT customer, net_sales,
+             SUM(net_sales) OVER (ORDER BY net_sales DESC) / SUM(net_sales) OVER () AS cumulative_share
+      FROM t ORDER BY net_sales DESC LIMIT 15
+    formats: {net_sales: currency_compact, cumulative_share: percent_whole}
+  concentration:
+    source: orders
+    sql: |
+      WITH t AS (
+        SELECT customer, SUM(net_sales) AS s,
+               ROW_NUMBER() OVER (ORDER BY SUM(net_sales) DESC) AS rnk
+        FROM {{ queries.lines.cache }} GROUP BY 1
+      )
+      SELECT COUNT(*) AS customers,
+             SUM(CASE WHEN rnk <= 10 THEN s END) / SUM(s) AS top10_share,
+             SUM(CASE WHEN rnk <= CEIL(COUNT(*) OVER () * 0.2) THEN s END) AS dummy
+      FROM t
+
+  # ---- 3. one product skews the category mix ----
+  category_mix:
+    source: orders
+    sql: |
+      SELECT category,
+             CASE WHEN product = 'Côte de Blaye' THEN 'Côte de Blaye' ELSE 'All other products' END AS product_group,
+             SUM(net_sales) AS net_sales
+      FROM {{ queries.lines.cache }}
+      GROUP BY 1, 2 ORDER BY 3 DESC
+    formats: {net_sales: currency_compact}
+  cote:
+    source: orders
+    sql: |
+      SELECT
+        SUM(CASE WHEN product = 'Côte de Blaye' THEN net_sales END) AS cote_sales,
+        SUM(CASE WHEN product = 'Côte de Blaye' THEN net_sales END)
+          / SUM(CASE WHEN category = 'Beverages' THEN net_sales END) AS share_of_beverages,
+        SUM(CASE WHEN product = 'Côte de Blaye' THEN net_sales END) / SUM(net_sales) AS share_of_total,
+        MAX(CASE WHEN product = 'Côte de Blaye' THEN unit_price END) AS cote_price,
+        MEDIAN(unit_price) AS median_price
+      FROM {{ queries.lines.cache }}
+
+  # ---- 4. discounts ----
+  discount_levels:
+    source: orders
+    sql: |
+      SELECT CASE WHEN discount = 0 THEN 'No discount'
+                  ELSE CAST(CAST(ROUND(discount * 100) AS INT) AS VARCHAR) || '% off' END AS discount_level,
+             AVG(quantity) AS avg_units_per_line,
+             COUNT(*) AS order_lines,
+             discount AS level_order
+      FROM {{ queries.lines.cache }}
+      WHERE discount IN (0, 0.05, 0.1, 0.15, 0.2, 0.25)
+      GROUP BY discount ORDER BY discount
+    formats: {avg_units_per_line: number}
+  discount_facts:
+    source: orders
+    sql: |
+      SELECT
+        AVG(CASE WHEN discount = 0 THEN quantity END) AS qty_full_price,
+        AVG(CASE WHEN discount > 0 THEN quantity END) AS qty_discounted,
+        AVG(CASE WHEN discount > 0 THEN quantity END) / AVG(CASE WHEN discount = 0 THEN quantity END) - 1 AS qty_lift,
+        AVG(CASE WHEN discount > 0 THEN 1.0 ELSE 0 END) AS share_lines_discounted,
+        SUM(gross_sales - net_sales) AS discount_given,
+        SUM(gross_sales - net_sales) / SUM(gross_sales) AS discount_rate
+      FROM {{ queries.lines.cache }}
+
+  # ---- 5. shipping ----
+  shipping:
+    source: orders
+    sql: |
+      SELECT s.shipper,
+             COUNT(*) AS orders,
+             AVG(o.shipped_date - o.order_date) AS avg_days_to_ship,
+             AVG(CASE WHEN o.shipped_date > o.required_date THEN 1.0 ELSE 0 END) AS late_rate,
+             AVG(o.freight) AS avg_freight,
+             SUM(CASE WHEN o.shipped_date IS NULL THEN 1 ELSE 0 END) AS not_yet_shipped
+      FROM {{ queries.o.cache }} o
+      JOIN {{ queries.sh.cache }} s ON o.shipper_id = s.shipper_id
+      GROUP BY 1 ORDER BY late_rate DESC
+    formats: {avg_days_to_ship: number, late_rate: percent, avg_freight: currency_full}
+  shipping_facts:
+    source: orders
+    sql: |
+      SELECT COUNT(*) AS orders,
+             SUM(CASE WHEN shipped_date > required_date THEN 1 ELSE 0 END) AS late_orders,
+             AVG(CASE WHEN shipped_date > required_date THEN 1.0 ELSE 0 END) AS late_rate,
+             SUM(CASE WHEN shipped_date IS NULL THEN 1 ELSE 0 END) AS not_yet_shipped,
+             AVG(shipped_date - order_date) AS avg_days_to_ship
+      FROM {{ queries.o.cache }}
+
+charts:
+  monthly_trend:
+    query: monthly
+    type: line
+    title: Monthly Net Sales
+    annotations:
+      - type: band
+        from: "1998-05-01"
+        to: "1998-05-31"
+        text: Partial month
+  pareto:
+    query: customer_pareto
+    type: bar
+    title: Top 15 Customers by Net Sales
+    x: customer
+    y: net_sales
+    layers:
+      - type: line
+        y: cumulative_share
+        label: Cumulative share of all sales
+        axis_y: right
+  mix:
+    query: category_mix
+    type: bar
+    title: Net Sales by Category
+    x: category
+    color: product_group
+    y: net_sales
+  discounts:
+    query: discount_levels
+    type: bar
+    title: Average Units per Order Line by Discount Level
+    x: discount_level
+    y: avg_units_per_line
+    sort: {by: level_order, order: asc}
+  shippers:
+    query: shipping
+    type: table
+    title: Shipping Performance by Carrier
+
+rows:
+  - title: Executive Summary
+    text: |
+      Draft — numbers being checked.
+  - title: Growth Is Real, but the Calendar Misleads
+    text: |
+      placeholder
+  - monthly_trend
+  - title: A Few Customers Carry the Business
+    text: |
+      placeholder
+  - pareto
+  - title: One Wine Skews the Category Mix
+    text: |
+      placeholder
+  - mix
+  - title: Discounts Lift Volume, but Deeper Cuts Add Little
+    text: |
+      placeholder
+  - discounts
+  - title: Shipping Delays
+    text: |
+      placeholder
+  - shippers
+  - title: Recommendations
+    text: |
+      placeholder
