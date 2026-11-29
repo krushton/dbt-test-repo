@@ -19,3 +19,7 @@ sources:
     type: csv
     files:
       regions: data/regions.csv
+  products:
+    type: csv
+    files:
+      products: data/products.csv
