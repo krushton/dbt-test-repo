@@ -23,3 +23,7 @@ sources:
     type: csv
     files:
       products: data/products.csv
+  orders:
+    type: csv
+    files:
+      orders: data/orders.csv
