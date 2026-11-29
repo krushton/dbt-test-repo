@@ -35,3 +35,7 @@ sources:
     type: csv
     files:
       employees: data/employees.csv
+  employee_territories:
+    type: csv
+    files:
+      employee_territories: data/employee_territories.csv
