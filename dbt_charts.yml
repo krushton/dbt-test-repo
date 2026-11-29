@@ -27,3 +27,7 @@ sources:
     type: csv
     files:
       orders: data/orders.csv
+  order_details:
+    type: csv
+    files:
+      order_details: data/order_details.csv
