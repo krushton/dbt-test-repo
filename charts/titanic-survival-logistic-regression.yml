@@ -1,0 +1,94 @@
+title: Titanic Survival — Logistic Regression
+source: titanic
+queries:
+  model:
+    sql: |
+      WITH RECURSIVE d AS (
+        SELECT CAST(survived AS DOUBLE) y,
+          CASE WHEN sex = 'female' THEN 1.0 ELSE 0.0 END female,
+          CASE WHEN pclass = 1 THEN 1.0 ELSE 0.0 END first_class,
+          CASE WHEN pclass = 2 THEN 1.0 ELSE 0.0 END second_class,
+          (CAST(age AS DOUBLE) - 30.0) / 10.0 age_decade,
+          ROW_NUMBER() OVER () rn
+        FROM titanic WHERE age IS NOT NULL
+      ), fit(iter, b0, b1, b2, b3, b4) AS (
+        SELECT 0, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE, 0.0::DOUBLE
+        UNION ALL
+        SELECT iter + 1, b0 + 0.4*g0, b1 + 0.4*g1, b2 + 0.4*g2,
+          b3 + 0.4*g3, b4 + 0.4*g4
+        FROM fit CROSS JOIN LATERAL (
+          SELECT AVG(y-p) g0, AVG((y-p)*female) g1,
+            AVG((y-p)*first_class) g2, AVG((y-p)*second_class) g3,
+            AVG((y-p)*age_decade) g4
+          FROM (
+            SELECT *, 1.0/(1.0+EXP(-(b0+b1*female+b2*first_class
+              +b3*second_class+b4*age_decade))) p
+            FROM d WHERE rn % 5 <> 0
+          ) q
+        ) g WHERE iter < 2000
+      ), m AS (SELECT * FROM fit ORDER BY iter DESC LIMIT 1),
+      pred AS (
+        SELECT y, rn, 1.0/(1.0+EXP(-(b0+b1*female+b2*first_class
+          +b3*second_class+b4*age_decade))) p FROM d CROSS JOIN m
+      )
+      SELECT CASE WHEN rn % 5 = 0 THEN 'Holdout' ELSE 'Training' END split,
+        COUNT(*) n, ROUND(AVG(y),4) survival_rate,
+        ROUND(AVG(CASE WHEN (p>=0.5) = (y=1) THEN 1.0 ELSE 0.0 END),4) accuracy,
+        ROUND(AVG(POWER(y-p,2)),4) brier_score,
+        ROUND(AVG(-(y*LN(GREATEST(p,1e-12))
+          +(1-y)*LN(GREATEST(1-p,1e-12)))),4) log_loss,
+        (SELECT b0 FROM m) intercept, (SELECT b1 FROM m) female,
+        (SELECT b2 FROM m) first_class, (SELECT b3 FROM m) second_class,
+        (SELECT b4 FROM m) age_decade
+      FROM pred GROUP BY 1 ORDER BY 1
+  odds:
+    sql: |
+      SELECT factor, ROUND(EXP(coefficient),2) odds_ratio
+      FROM {{ queries.model }}
+      CROSS JOIN LATERAL (VALUES
+        ('Female vs. male', female),
+        ('First vs. third class', first_class),
+        ('Second vs. third class', second_class),
+        ('Each additional decade', age_decade)
+      ) AS v(factor, coefficient)
+      WHERE split = 'Holdout'
+  evaluation:
+    sql: |
+      SELECT split, n, survival_rate, accuracy, brier_score, log_loss
+      FROM {{ queries.model }} ORDER BY split
+    formats:
+      survival_rate: percent
+      accuracy: percent
+charts:
+  effects:
+    query: odds
+    type: bar
+    title: Adjusted Odds of Survival
+    subtitle: Odds ratio; reference = male, third class, age 30. Below 1 means lower odds.
+    x: factor
+    y: odds_ratio
+    annotations:
+      - type: rule
+        y: 1
+        text: No difference in odds
+  performance:
+    query: evaluation
+    type: table
+    title: Training and Held-Out Performance
+rows:
+  - title: Executive Summary
+    text: |
+      Among passengers with known age, sex and ticket class strongly predict survival. In this model, women had **11.43 times** the survival odds of men at the same age and class; first-class passengers had **10.33 times** the odds of third-class passengers at the same age and sex. The 142-person holdout reached **82.4% accuracy**, compared with **59.2%** from always predicting the holdout's majority class.
+
+      **Interpretation:** These are associations, not causal effects; the small holdout is not a guarantee of future performance.
+  - title: Adjusted Associations
+    text: |
+      The chart shows exponentiated logistic coefficients. Second class had 2.73 times the odds of third class; each additional decade of age multiplied the odds by 0.72 (about 28% lower). These comparisons hold the other modeled variables fixed.
+  - effects
+  - title: Model Check
+    text: |
+      The table contrasts predictions on the fitted sample with the untouched holdout. Accuracy uses a 0.5 probability cutoff; lower Brier score and log loss are better. At age 30, the fitted probabilities are about 92.7% for a first-class woman and 9.7% for a third-class man.
+  - performance
+  - title: Method and Limits
+    text: |
+      Binary outcome: survived (1 versus 0). Predictors: female, first-class, second-class, and age in decades centered at 30; reference group is a third-class man age 30. The model is fitted by iterative maximum-likelihood gradient ascent (2,000 steps) on 572 passengers, with every fifth age-complete record held out (142 records). Of 891 passengers, 177 lacking age were excluded. The split follows file row order rather than randomization. No interactions, fare, or missing-age imputation were included; these odds ratios are descriptive rather than causal. No confidence intervals or cross-validation are reported.
