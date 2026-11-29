@@ -7,3 +7,7 @@ sources:
     type: csv
     files:
       territories: data/territories.csv
+  suppliers:
+    type: csv
+    files:
+      suppliers: data/suppliers.csv
