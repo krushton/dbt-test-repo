@@ -39,3 +39,7 @@ sources:
     type: csv
     files:
       employee_territories: data/employee_territories.csv
+  customers:
+    type: csv
+    files:
+      customers: data/customers.csv
