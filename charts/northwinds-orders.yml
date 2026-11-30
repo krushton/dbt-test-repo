@@ -213,7 +213,7 @@ charts:
     query: monthly_shipper_mix
     x: month
     color: shipper
-    y: [order_share, month, month]
+    y: "order_share"
     style:
       stack: zero
       orientation: vertical
