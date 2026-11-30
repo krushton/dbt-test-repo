@@ -209,7 +209,7 @@ charts:
     query: orders_by_shipper
   chart_2:
     type: bar
-    title: Monthly order share - by shipper
+    title: Monthly Order Share by Shipper
     query: monthly_shipper_mix
     x: month
     color: shipper
