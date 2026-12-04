@@ -1,0 +1,54 @@
+title: "Nested Boards: Two Regions, Local Filters"
+text: Illustrative sample data. Each half is its own board with its own filter.
+source: dbt_test_516200
+queries:
+  sales:
+    sql: |
+      SELECT * FROM UNNEST([
+        STRUCT(DATE '2026-01-01' AS month, 'East' AS region, 40 AS orders),
+        (DATE '2026-02-01', 'East', 48),
+        (DATE '2026-03-01', 'East', 55),
+        (DATE '2026-01-01', 'West', 62),
+        (DATE '2026-02-01', 'West', 51),
+        (DATE '2026-03-01', 'West', 58)
+      ])
+rows:
+  - cols:
+      - title: Trend Region
+        variables:
+          trend_region:
+            options:
+              static: [East, West]
+        queries:
+          trend_data:
+            sql: |
+              SELECT month, SUM(orders) AS orders
+              FROM {{ queries.sales }}
+              WHERE {{ filter('region', trend_region) }}
+              GROUP BY month ORDER BY month
+        charts:
+          trend:
+            title: Monthly Orders
+            type: line
+            query: trend_data
+        rows:
+          - trend
+      - title: Totals Region
+        variables:
+          total_region:
+            options:
+              static: [East, West]
+        queries:
+          total_data:
+            sql: |
+              SELECT region, SUM(orders) AS orders
+              FROM {{ queries.sales }}
+              WHERE {{ filter('region', total_region) }}
+              GROUP BY region ORDER BY orders DESC
+        charts:
+          totals:
+            title: Total Orders by Region
+            type: bar
+            query: total_data
+        rows:
+          - totals

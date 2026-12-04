@@ -1,0 +1,53 @@
+sources:
+  dbt_test_516200:
+    type: bigquery
+    project: "{{ env_var('DCT_DBT_TEST_516200_PROJECT', 'my-gcp-project') }}"
+    dataset: "{{ env_var('DCT_DBT_TEST_516200_DATASET', 'analytics') }}"
+  territories:
+    type: csv
+    files:
+      territories: data/territories.csv
+  suppliers:
+    type: csv
+    files:
+      suppliers: data/suppliers.csv
+  shippers:
+    type: csv
+    files:
+      shippers: data/shippers.csv
+  regions:
+    type: csv
+    files:
+      regions: data/regions.csv
+  products:
+    type: csv
+    files:
+      products: data/products.csv
+  orders:
+    type: csv
+    files:
+      orders: data/orders.csv
+  order_details:
+    type: csv
+    files:
+      order_details: data/order_details.csv
+  employees:
+    type: csv
+    files:
+      employees: data/employees.csv
+  employee_territories:
+    type: csv
+    files:
+      employee_territories: data/employee_territories.csv
+  customers:
+    type: csv
+    files:
+      customers: data/customers.csv
+  categories:
+    type: csv
+    files:
+      categories: data/categories.csv
+  titanic:
+    type: csv
+    files:
+      titanic: data/titanic.csv

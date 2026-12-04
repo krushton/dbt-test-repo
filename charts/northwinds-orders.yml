@@ -1,0 +1,338 @@
+title: Order analysis
+queries:
+  shipper_counts:
+    source: orders
+    sql: |
+      SELECT shipVia AS shipper_id, COUNT(orderID) AS orders
+      FROM orders
+      GROUP BY shipVia
+  shipper_names:
+    source: shippers
+    sql: |
+      SELECT shipperID AS shipper_id, companyName AS shipper
+      FROM shippers
+  orders_by_shipper:
+    source: orders
+    sql: |
+      SELECT n.shipper, c.orders
+      FROM {{ queries.shipper_counts.cache }} c
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      ORDER BY c.orders DESC
+  monthly_shipper_counts:
+    source: orders
+    sql: |
+      SELECT DATE_TRUNC('month', orderDate) AS month,
+             shipVia AS shipper_id,
+             COUNT(orderID) AS orders
+      FROM orders
+      WHERE orderDate IS NOT NULL
+      GROUP BY 1, 2
+  monthly_shipper_mix:
+    source: orders
+    sql: |
+      SELECT c.month, n.shipper,
+             c.orders * 1.0 / SUM(c.orders) OVER (PARTITION BY c.month) AS order_share
+      FROM {{ queries.monthly_shipper_counts.cache }} c
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      ORDER BY c.month, n.shipper
+    formats:
+      order_share: percent
+  shipping_days:
+    source: orders
+    sql: |
+      SELECT DATE_DIFF('day', CAST(orderDate AS DATE), CAST(shippedDate AS DATE)) AS days_to_ship
+      FROM orders
+      WHERE orderDate IS NOT NULL AND shippedDate IS NOT NULL
+  shipper_shipping_delays:
+    source: orders
+    sql: |
+      SELECT shipVia AS shipper_id,
+             DATE_DIFF('day', CAST(orderDate AS DATE), CAST(shippedDate AS DATE)) AS days_to_ship
+      FROM orders
+      WHERE orderDate IS NOT NULL AND shippedDate IS NOT NULL
+  long_delay_by_shipper:
+    source: orders
+    sql: |
+      SELECT n.shipper,
+             COUNT(*) FILTER (WHERE d.days_to_ship >= 14) * 1.0 / COUNT(*) AS long_delay_rate
+      FROM {{ queries.shipper_shipping_delays.cache }} d
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      GROUP BY n.shipper
+      ORDER BY long_delay_rate DESC
+    formats:
+      long_delay_rate: percent
+  orders_by_country:
+    source: orders
+    sql: |
+      SELECT CASE shipCountry
+          WHEN 'USA' THEN 840 WHEN 'Germany' THEN 276 WHEN 'Brazil' THEN 76
+          WHEN 'France' THEN 250 WHEN 'UK' THEN 826 WHEN 'Venezuela' THEN 862
+          WHEN 'Austria' THEN 40 WHEN 'Sweden' THEN 752 WHEN 'Canada' THEN 124
+          WHEN 'Italy' THEN 380 WHEN 'Mexico' THEN 484 WHEN 'Spain' THEN 724
+          WHEN 'Finland' THEN 246 WHEN 'Belgium' THEN 56 WHEN 'Ireland' THEN 372
+          WHEN 'Denmark' THEN 208 WHEN 'Switzerland' THEN 756 WHEN 'Argentina' THEN 32
+          WHEN 'Portugal' THEN 620 WHEN 'Poland' THEN 616 WHEN 'Norway' THEN 578
+        END AS country_id, shipCountry AS country, COUNT(orderID) AS orders
+      FROM orders
+      WHERE shipCountry IS NOT NULL
+      GROUP BY 1, 2
+  product_categories:
+    source: products
+    sql: |
+      SELECT productID AS product_id, categoryID AS category_id
+      FROM products
+  category_names:
+    source: categories
+    sql: |
+      SELECT categoryID AS category_id, categoryName AS category
+      FROM categories
+  order_product_lines:
+    source: order_details
+    sql: |
+      SELECT orderID AS order_id, productID AS product_id
+      FROM order_details
+  orders_by_category:
+    source: order_details
+    sql: |
+      SELECT c.category, COUNT(DISTINCT d.order_id) AS orders
+      FROM {{ queries.order_product_lines.cache }} d
+      JOIN {{ queries.product_categories.cache }} p USING (product_id)
+      JOIN {{ queries.category_names.cache }} c ON p.category_id = c.category_id
+      GROUP BY c.category
+      ORDER BY orders DESC
+  freight_by_shipper_id:
+    source: orders
+    sql: |
+      SELECT shipVia AS shipper_id,
+             ROUND(AVG(freight), 2) AS average_freight,
+             ROUND(MEDIAN(freight), 2) AS median_freight
+      FROM orders
+      WHERE freight IS NOT NULL AND shipVia IS NOT NULL
+      GROUP BY shipVia
+  freight_by_shipper:
+    source: orders
+    sql: |
+      SELECT n.shipper, f.average_freight, f.median_freight
+      FROM {{ queries.freight_by_shipper_id.cache }} f
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      ORDER BY f.average_freight DESC
+    formats:
+      average_freight: currency_full
+      median_freight: currency_full
+  freight_quartiles_by_shipper_id:
+    source: orders
+    sql: |
+      SELECT shipVia AS shipper_id,
+             MIN(freight) AS min_freight,
+             PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY freight) AS q1,
+             PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY freight) AS q3,
+             MAX(freight) AS max_freight
+      FROM orders
+      WHERE freight IS NOT NULL AND shipVia IS NOT NULL
+      GROUP BY shipVia
+  freight_distribution_by_shipper:
+    source: orders
+    sql: |
+      SELECT n.shipper, q.min_freight, q.q1, f.median_freight,
+             f.average_freight, q.q3, q.max_freight
+      FROM {{ queries.freight_quartiles_by_shipper_id.cache }} q
+      JOIN {{ queries.freight_by_shipper_id.cache }} f USING (shipper_id)
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      ORDER BY f.median_freight DESC
+    formats:
+      min_freight: currency_full
+      q1: currency_full
+      median_freight: currency_full
+      average_freight: currency_full
+      q3: currency_full
+      max_freight: currency_full
+  order_merchandise_value:
+    source: order_details
+    sql: |
+      SELECT orderID AS order_id,
+             SUM(unitPrice * quantity * (1 - discount)) AS order_value
+      FROM order_details
+      GROUP BY orderID
+  order_freight:
+    source: orders
+    sql: |
+      SELECT orderID AS order_id, shipVia AS shipper_id, freight
+      FROM orders
+      WHERE freight IS NOT NULL AND shipVia IS NOT NULL
+  median_freight_by_size:
+    source: orders
+    sql: |
+      WITH ranked AS (
+        SELECT f.shipper_id, f.freight, v.order_value,
+               NTILE(4) OVER (ORDER BY v.order_value, f.order_id) AS size_quartile
+        FROM {{ queries.order_freight.cache }} f
+        JOIN {{ queries.order_merchandise_value.cache }} v USING (order_id)
+      )
+      SELECT CASE size_quartile
+               WHEN 1 THEN 'Q1 · Lowest value'
+               WHEN 2 THEN 'Q2'
+               WHEN 3 THEN 'Q3'
+               ELSE 'Q4 · Highest value'
+             END AS order_size_band,
+             n.shipper, ROUND(MEDIAN(r.freight), 2) AS median_freight,
+             COUNT(*) AS orders
+      FROM ranked r
+      JOIN {{ queries.shipper_names.cache }} n USING (shipper_id)
+      GROUP BY size_quartile, n.shipper
+      ORDER BY size_quartile, n.shipper
+    formats:
+      median_freight: currency_full
+  orders_calendar:
+    source: orders
+    sql: |
+      WITH monthly AS (
+        SELECT DATE_TRUNC('month', orderDate) AS month,
+               COUNT(orderID) AS orders,
+               MIN(CAST(orderDate AS DATE)) AS first_date,
+               MAX(CAST(orderDate AS DATE)) AS last_date
+        FROM orders
+        WHERE orderDate IS NOT NULL
+        GROUP BY 1
+      )
+      SELECT CAST(EXTRACT(year FROM month) AS INTEGER) AS year,
+             CAST(EXTRACT(month FROM month) AS INTEGER) AS month_number,
+             orders,
+             CASE WHEN month = MIN(month) OVER () AND EXTRACT(day FROM first_date) > 1
+                    OR month = MAX(month) OVER () AND last_date < LAST_DAY(month)
+                  THEN 1 ELSE 0 END AS partial_month
+      FROM monthly
+      ORDER BY year, month_number
+charts:
+  chart_1:
+    type: donut
+    title: Orders by Shipper
+    query: orders_by_shipper
+  chart_2:
+    type: bar
+    title: Monthly Order Share by Shipper
+    query: monthly_shipper_mix
+    x: month
+    color: shipper
+    y: "order_share"
+    style:
+      stack: zero
+      orientation: vertical
+  chart_3:
+    type: histogram
+    title: Days from Order to Shipment
+    query: shipping_days
+  chart_4:
+    type: bar
+    title: Orders Taking 14+ Days to Ship by Shipper
+    subtitle: Share of orders with both order and shipment dates
+    query: long_delay_by_shipper
+  chart_5:
+    type: map
+    title: Orders by Shipping Country
+    query: orders_by_country
+    geo_source: world-countries
+    lookup: country_id
+    color: orders
+  chart_6:
+    type: custom
+    title: Orders by Product Category
+    subtitle: Distinct orders containing at least one product in each category
+    query: orders_by_category
+    svg: |
+      {#---
+      description: Area-proportional two-band treemap of distinct orders by category.
+      ---#}
+      {% if rows %}
+        {% set total = rows | map(attribute='orders') | sum %}
+        {% set first_total = rows[:4] | map(attribute='orders') | sum %}
+        {% set first_height = height * first_total / total %}
+        {% set position = namespace(x=0) %}
+        {% for r in rows %}
+          {% if loop.index0 == 4 %}{% set position.x = 0 %}{% endif %}
+          {% set band_total = first_total if loop.index0 < 4 else total - first_total %}
+          {% set y = 0 if loop.index0 < 4 else first_height %}
+          {% set band_height = first_height if loop.index0 < 4 else height - first_height %}
+          {% set tile_width = width * r.orders / band_total %}
+          {% set fill = color_for(r.category, 'category') %}
+          <g>
+            <title>{{ r.category }}: {{ r.orders | format(column='orders') }} orders</title>
+            <rect x="{{ position.x + 2 }}" y="{{ y + 2 }}"
+                  width="{{ tile_width - 4 }}" height="{{ band_height - 4 }}"
+                  fill="{{ fill }}" rx="3"/>
+            {% if text_width(r.category, 12, 600) < tile_width - 16 %}
+              <text x="{{ position.x + 10 }}" y="{{ y + 24 }}"
+                    fill="#ffffff" font-family="{{ style.font.family }}"
+                    font-size="12" font-weight="600">{{ r.category }}</text>
+            {% endif %}
+            <text x="{{ position.x + 10 }}" y="{{ y + 44 }}"
+                  fill="#ffffff" font-family="{{ style.font.family }}"
+                  font-size="13">{{ r.orders | format(column='orders') }}</text>
+          </g>
+          {% set position.x = position.x + tile_width %}
+        {% endfor %}
+      {% endif %}
+  chart_7:
+    type: bar
+    title: Median Freight by Shipper and Order Value
+    subtitle: Order-size bands are quartiles of merchandise value after discounts, excluding freight; shared across shippers
+    query: median_freight_by_size
+    x: order_size_band
+    color: shipper
+    y: median_freight
+    y_label: Median freight per order
+  chart_8:
+    type: custom
+    title: Orders by Month · Calendar
+    subtitle: Color spans complete-month lows to highs; outlined gray cells are partial months
+    query: orders_calendar
+    style:
+      aspect_ratio: 1.8
+    svg: |
+      {#---
+      description: Year-by-month calendar heatmap of order counts, with partial months outlined.
+      ---#}
+      {% if rows %}
+        {% set first_year = rows | map(attribute='year') | min %}
+        {% set complete = rows | rejectattr('partial_month') | list %}
+        {% set low = complete | map(attribute='orders') | min %}
+        {% set top = complete | map(attribute='orders') | max %}
+        {% set shade = d3.scale_linear([low, top], [0, 1]) %}
+        {% set base = color_for('Orders', 'series') %}
+        {% set pale = variant(base, 'pale') %}
+        {% set deep = variant(base, 'deep') %}
+        {% set cell = (width - 44) / 12 %}
+        {% set months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+        {% for month_name in months %}
+          <text x="{{ 40 + (loop.index0 + 0.5) * cell }}" y="17" text-anchor="middle"
+                fill="{{ style.font.color }}" font-family="{{ style.font.family }}"
+                font-size="10">{{ month_name }}</text>
+        {% endfor %}
+        {% for r in rows %}
+          {% set x = 40 + (r.month_number - 1) * cell %}
+          {% set y = 30 + (r.year - first_year) * 56 %}
+          {% set intensity = shade(r.orders) if not r.partial_month else 0 %}
+          {% set fill = d3.interpolate_rgb(pale, deep)(intensity) if not r.partial_month else style.charts.axis.grid.color %}
+          {% if r.month_number == 1 or loop.first %}
+            <text x="0" y="{{ y + 27 }}" fill="{{ style.font.color }}"
+                  font-family="{{ style.font.family }}" font-size="11">{{ r.year }}</text>
+          {% endif %}
+          <g>
+            <title>{{ months[r.month_number - 1] }} {{ r.year }}: {{ r.orders | format(column='orders') }} orders{% if r.partial_month %} (partial month){% endif %}</title>
+            <rect x="{{ x + 1 }}" y="{{ y }}" width="{{ cell - 3 }}" height="42"
+                  rx="3" fill="{{ fill }}"
+                  {% if r.partial_month %}stroke="{{ style.font.color }}" stroke-width="2" stroke-dasharray="3 2"{% endif %}/>
+            <text x="{{ x + (cell - 1) / 2 }}" y="{{ y + 26 }}" text-anchor="middle"
+                  fill="{{ '#ffffff' if intensity > 0.5 and not r.partial_month else style.font.color }}"
+                  font-family="{{ style.font.family }}" font-size="11">{{ r.orders }}</text>
+          </g>
+        {% endfor %}
+        <text x="40" y="{{ 30 + ((rows | map(attribute='year') | max) - first_year + 1) * 56 + 3 }}"
+              fill="{{ style.font.color }}" font-family="{{ style.font.family }}" font-size="10">
+          Complete months: {{ low }} (light) → {{ top }} (dark) orders · Outlined gray: partial month
+        </text>
+      {% endif %}
+rows:
+  - cols: [chart_1, chart_2]
+  - cols: [chart_3, chart_4]
+  - cols: [chart_5, chart_6]
+  - cols: [chart_7, chart_8]

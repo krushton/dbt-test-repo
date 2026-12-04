@@ -1,0 +1,114 @@
+title: Sales Manager Overview
+text: Historical order-book performance. Net sales = line price × quantity after discount; freight is excluded.
+source: orders
+queries:
+  order_rows:
+    sql: |
+      SELECT orderID AS order_id, CAST(orderDate AS DATE) AS order_date, customerID AS customer_id
+      FROM orders
+  detail_rows:
+    source: order_details
+    sql: |
+      SELECT orderID AS order_id, productID AS product_id,
+             unitPrice * quantity * (1 - discount) AS net_sales
+      FROM order_details
+  product_rows:
+    source: products
+    sql: SELECT productID AS product_id, categoryID AS category_id FROM products
+  category_rows:
+    source: categories
+    sql: SELECT categoryID AS category_id, categoryName AS category FROM categories
+  customer_rows:
+    source: customers
+    sql: SELECT customerID AS customer_id, companyName AS customer FROM customers
+  sales_lines:
+    sql: |
+      SELECT o.order_id, o.order_date, cust.customer, cat.category, d.net_sales
+      FROM {{ queries.order_rows.cache }} o
+      JOIN {{ queries.detail_rows.cache }} d ON o.order_id = d.order_id
+      JOIN {{ queries.product_rows.cache }} p ON d.product_id = p.product_id
+      JOIN {{ queries.category_rows.cache }} cat ON p.category_id = cat.category_id
+      JOIN {{ queries.customer_rows.cache }} cust ON o.customer_id = cust.customer_id
+  headline:
+    sql: |
+      SELECT ROUND(SUM(net_sales), 2) AS net_sales,
+             COUNT(DISTINCT order_id) AS orders,
+             ROUND(SUM(net_sales) / NULLIF(COUNT(DISTINCT order_id), 0), 2) AS average_order_value
+      FROM {{ queries.sales_lines.cache }}
+    formats:
+      net_sales: currency
+      average_order_value: currency
+  monthly:
+    sql: |
+      SELECT DATE_TRUNC('month', order_date) AS month, ROUND(SUM(net_sales), 2) AS net_sales
+      FROM {{ queries.sales_lines.cache }}
+      GROUP BY 1 ORDER BY 1
+    formats:
+      net_sales: currency
+  by_category:
+    sql: |
+      SELECT category, ROUND(SUM(net_sales), 2) AS net_sales
+      FROM {{ queries.sales_lines.cache }}
+      GROUP BY 1 ORDER BY 2 DESC
+    formats:
+      net_sales: currency
+  top_customers:
+    sql: |
+      SELECT customer, ROUND(SUM(net_sales), 2) AS net_sales
+      FROM {{ queries.sales_lines.cache }}
+      GROUP BY 1 ORDER BY 2 DESC LIMIT 10
+    formats:
+      net_sales: currency
+  monthly_change:
+    sql: |
+      SELECT month, net_sales, previous_net_sales,
+             (net_sales / NULLIF(previous_net_sales, 0) - 1) AS change_rate
+      FROM (
+        SELECT month, net_sales,
+               LAG(net_sales) OVER (ORDER BY month) AS previous_net_sales
+        FROM {{ queries.monthly.cache }}
+      )
+      ORDER BY month DESC LIMIT 1
+charts:
+  sales_kpi:
+    type: kpi
+    query: headline
+    value: net_sales
+    label: Net sales
+  orders_kpi:
+    type: kpi
+    query: headline
+    value: orders
+    label: Orders
+  aov_kpi:
+    type: kpi
+    query: headline
+    value: average_order_value
+    label: Average order value
+  monthly_sales:
+    type: line
+    query: monthly
+    title: Monthly Net Sales
+    x: month
+    y: net_sales
+  category_sales:
+    type: bar
+    query: by_category
+    title: Net Sales by Category
+    x: category
+    y: net_sales
+  customer_sales:
+    type: bar
+    query: top_customers
+    title: Top 10 Customers by Net Sales
+    x: customer
+    y: net_sales
+rows:
+  - cols: [sales_kpi, orders_kpi, aov_kpi]
+  - title: Sales Highlights
+    text: |
+      - **Top customer:** {{ queries.top_customers.rows[0].customer }} generated {{ queries.top_customers.rows[0].net_sales | format('currency_whole') }} in net sales.
+      - **Strongest category:** {{ queries.by_category.rows[0].category }} generated {{ queries.by_category.rows[0].net_sales | format('currency_whole') }} in net sales.
+      - **Latest month vs. previous month:** {{ queries.monthly_change.one.change_rate | format('percent_delta') }} in net sales ({{ queries.monthly_change.one.net_sales | format('currency_whole') }} vs. {{ queries.monthly_change.one.previous_net_sales | format('currency_whole') }}). The latest month may be incomplete.
+  - monthly_sales
+  - cols: [category_sales, customer_sales]
